@@ -1,0 +1,169 @@
+trigger: 
+  branches:
+    include:
+    - master
+  
+pool: DevOpsInsider-AP
+
+variables:
+- group: infravaribalegroup
+
+stages:
+- stage: PreCommitStage
+  displayName: Pre Commit Stage
+  jobs:
+  - job: TerraformInitValidatePlanJob
+    displayName: Terraform Init Validate & Plan Job
+    steps:
+    - task: TerraformInstaller@1
+      displayName: Terraform Installer
+      inputs:
+        terraformVersion: '1.14.2'
+    - task: TerraformTask@5
+      displayName: Terraform Init
+      inputs:
+        provider: 'azurerm'
+        command: 'init'
+        workingDirectory: '$(workDir)'
+        backendServiceArm: 'devopsinsidernewsvc'
+        backendAzureRmOverrideSubscriptionID: 'd7097beb-42ed-4653-8e38-50c399bbc8d3'
+        backendAzureRmResourceGroupName: 'backendrg'
+        backendAzureRmStorageAccountName: 'insiderbackendstg'
+        backendAzureRmContainerName: 'dhirajbackend'
+        backendAzureRmKey: 'envdev.terraform.tfstate'
+    
+    - task: TerraformTask@5
+      displayName: Terraform Validate
+      inputs:
+        provider: 'azurerm'
+        command: 'validate'
+        workingDirectory: '$(workDir)'
+
+    - task: TerraformTask@5
+      inputs:
+        provider: 'azurerm'
+        command: 'plan'
+        workingDirectory: '$(workDir)'
+        environmentServiceNameAzureRM: 'devopsinsidernewsvc'
+    
+  
+- stage: ScanningAndLinting
+  displayName: Scanning and Linting
+  jobs:
+  - job: TerraformLinting
+    steps:
+    - task: PowerShell@2
+      displayName: Install and Run Tflint
+      continueOnError: true
+      inputs:
+        targetType: 'inline'
+        script: |
+          Write-Host "==============================="
+                Write-Host " Installing TFLint on Windows "
+                Write-Host "==============================="
+          
+                $tflintVersion = "v0.60.0"
+                $tflintUrl = "https://github.com/terraform-linters/tflint/releases/download/$tflintVersion/tflint_windows_amd64.zip"
+          
+                $installDir = "$env:USERPROFILE\tflint"
+                $zipPath    = "$installDir\tflint.zip"
+          
+                # Create directory
+                if (!(Test-Path $installDir)) {
+                    New-Item -ItemType Directory -Path $installDir | Out-Null
+                }
+          
+                Write-Host "Downloading TFLint..."
+                Invoke-WebRequest -Uri $tflintUrl -OutFile $zipPath
+          
+                Write-Host "Extracting TFLint..."
+                Expand-Archive -Path $zipPath -DestinationPath $installDir -Force
+          
+                # Add to PATH for current pipeline
+                $env:PATH = "$installDir;$env:PATH"
+          
+                Write-Host "Verifying TFLint installation..."
+                tflint --version
+          
+                Write-Host "==============================="
+                Write-Host " Running TFLint "
+                Write-Host "==============================="
+          
+                cd "$(workDir)"
+          
+                tflint --init
+                tflint
+  - job: TerraformSecurityScanning
+    displayName: Tfsec
+    steps:
+    - task: tfsec@1
+      displayName: TfSecScanning
+      inputs:
+        version: 'v1.26.0'
+        dir: $(workDir)
+
+- stage: InfraCostAnalysis
+  displayName: Infra Cost Analysis
+
+  jobs:
+  - job: InfraCostAnalysis
+    displayName: Infra Cost Analysis Job
+
+    steps:
+    - task: PowerShell@2
+      displayName: Run Infracost (Hardcoded API Key - TEST ONLY)
+      inputs:
+        targetType: 'inline'
+        workingDirectory: '$(workDir)'
+        script: |
+          Write-Host "Initiate infra Cost Analysis"
+
+          # TEMP TESTING ONLY
+          $env:INFRACOST_API_KEY = "ico-1nruz3uvzdedFzPM3ylaH2TVMcip3eMi"
+
+          infracost breakdown --path .
+
+- stage: ManualApproval
+  displayName: Manual Approval Stage
+  condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/master'))
+  jobs:
+  - job: Manual_Approval_Job
+    pool: server 
+    steps:
+    - task: ManualValidation@1
+      inputs:
+          notifyUsers: 'er.dhirajsingh93@gmail.com'
+          approvers: 'er.dhirajsingh93@gmail.com'
+
+
+- stage: terraform_apply
+  displayName: Terraform Apply stage
+  jobs:
+    - job: terraformAplyJob
+      steps:
+      - task: TerraformInstaller@1
+        displayName: Terraform Installer
+        inputs:
+          terraformVersion: '1.14.2'
+
+      - task: TerraformTask@5
+        displayName: Terraform Init
+        inputs:
+          provider: 'azurerm'
+          command: 'init'
+          workingDirectory: '$(workDir)'
+          backendServiceArm: 'devopsinsidernewsvc'
+          backendAzureRmOverrideSubscriptionID: 'd7097beb-42ed-4653-8e38-50c399bbc8d3'
+          backendAzureRmResourceGroupName: 'backendrg'
+          backendAzureRmStorageAccountName: 'insiderbackendstg'
+          backendAzureRmContainerName: 'dhirajbackend'
+          backendAzureRmKey: 'envdev.terraform.tfstate'
+
+      
+      - task: TerraformTask@5
+        inputs:
+          provider: 'azurerm'
+          command: 'apply'
+          workingDirectory: '$(workDir)'
+          commandOptions: '-auto-approve'
+          environmentServiceNameAzureRM: 'devopsinsidernewsvc'
